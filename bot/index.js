@@ -90,7 +90,7 @@ async function startRegister(chatId) {
 
 async function registerStep(chatId, msg, state, text) {
   if (state.step === 'user') {
-    const name = text.toLowerCase();
+    const name = text.trim().toLowerCase();
     const err = store.checkUsername(name);
     if (err) return tg.send(chatId, `⚠️ ${err}\nدوباره بنویس یا /cancel`, { reply_markup: GUEST_MENU });
     awaiting.set(chatId, { kind: 'reg', step: 'pass', username: name });
@@ -130,7 +130,8 @@ async function handleStart(chatId, payload) {
 
 async function onMessage(msg) {
   const chatId = msg.chat.id;
-  const text = (msg.text || '').trim();
+  const raw = msg.text || '';
+  const text = raw.trim();
   if (text.startsWith('/start')) return handleStart(chatId, text.split(/\s+/)[1]);
   if (text === '/cancel') {
     awaiting.delete(chatId);
@@ -146,7 +147,8 @@ async function onMessage(msg) {
   // اگر وسط یک گفتگو هستیم و متن منو نیست، همان مرحله ادامه پیدا می‌کند
   const state = awaiting.get(chatId);
   if (state && !MENU_TEXTS.has(text)) {
-    if (state.kind === 'reg') return registerStep(chatId, msg, state, text);
+    // رمز باید دقیقاً همان چیزی باشد که کاربر نوشته (بدون trim)، چون سایت هم همان را چک می‌کند
+    if (state.kind === 'reg') return registerStep(chatId, msg, state, raw);
     if (state.kind === 'dep' && user) {
       if (state.step === 'amount') return depositAmount(chatId, digits(text));
       if (state.step === 'ref') return depositRef(chatId, user, state, text);
