@@ -93,7 +93,7 @@ app.post('/login', limit(), async (req, res) => {
 
 app.post('/logout', (req, res) => { req.session = null; res.redirect('/'); });
 
-// ورود بدون رمز: کاربر کد یک‌بارمصرفی را از ربات می‌گیرد
+// ورود بدون رمز: کاربر نام کاربری و کد یک‌بارمصرف را از ربات می‌گیرد
 const codeForm = (req, res, error = '', username = '', code = 200) => page(req, res, 'ورود با کد ربات', `<form class="card" method="post" action="/login/code">
   <div class="side">
   <h1>ورود با کد ربات</h1>
@@ -111,32 +111,27 @@ app.post('/login/code', limit(), (req, res) => {
   const r = store.consumeLoginCode(username, text(req.body.code, 20));
   if (r.error) return codeForm(req, res, r.error, username, 401);
   signIn(req, { uid: r.user_id });
-  res.redirect('/wallet');
+  res.redirect('/support');
 });
 
 const shopBot = () => botLink(db.setting('shop_bot'));
-// کاربر واردشده: خرید مستقیم با کیف پول سایت. بازدیدکننده: ورود، یا لینک ربات.
-const buyButton = (p, me) => {
-  if (me) return `<form method="post" action="/buy/${p.id}"><button class="btn">خرید با کیف پول</button></form>`;
-  const bot = shopBot() ? `<a class="btn ghost" href="${shopBot()}" rel="noopener noreferrer">خرید از ربات</a>` : '';
-  return `<a class="btn" href="/login">ورود برای خرید</a>${bot}`;
-};
-const planCards = (list, me) => list.map((p) => `<article class="feature plan tilt reveal">
+const buyButton = () => (shopBot() ? `<a class="btn" href="${shopBot()}" rel="noopener noreferrer">خرید پنل</a>` : '<p class="hint">خرید پنل به‌زودی فعال میشه.</p>');
+const planCards = (list) => list.map((p) => `<article class="feature plan tilt reveal">
     <span class="medal">${icon('plan')}</span><h3>${esc(p.name)}</h3><p class="price">${money(p.price)}</p>
     <ul><li><span>حجم</span><b>${esc(p.traffic)}</b></li><li><span>مدت</span><b>${p.days.toLocaleString('fa-IR')} روز</b></li><li><span>تعداد کاربر</span><b>${p.devices.toLocaleString('fa-IR')}</b></li></ul>
-    ${buyButton(p, me)}</article>`).join('');
+    ${buyButton()}</article>`).join('');
 app.get('/plans', (req, res) => {
-  const all = planCards(db.all('SELECT * FROM plans WHERE active = 1 ORDER BY price'), res.locals.user);
+  const all = planCards(db.all('SELECT * FROM plans WHERE active = 1 ORDER BY price'));
   page(req, res, 'پنل‌ها', `${banner('plan', 'همهٔ پنل‌ها', 'پنل مناسب خودت رو انتخاب کن')}<section id="plans"><div class="features">${all || '<p class="center wide">پنل‌ها به‌زودی اضافه میشن.</p>'}</div></section>`);
 });
 
 app.get('/', (req, res) => {
   const me = res.locals.user;
   const cta = me || req.session.admin
-    ? `<div class="actions"><a class="btn magnet" href="${me ? '/configs' : '/admin'}">${me ? 'کانفیگ‌های من' : 'پنل مدیریت'}</a><a class="btn ghost magnet" href="#plans">پنل‌ها</a></div>`
+    ? `<div class="actions"><a class="btn magnet" href="${me ? '/support' : '/admin'}">${me ? 'پشتیبانی' : 'پنل مدیریت'}</a><a class="btn ghost magnet" href="#plans">پنل‌ها</a></div>`
     : `<div class="actions"><a class="btn magnet" href="/register">شروع کن ←</a>${shopBot() ? `<a class="btn ghost magnet" href="${shopBot()}" rel="noopener noreferrer">ساخت حساب در ربات</a>` : ''}<a class="btn ghost magnet" href="#plans">دیدن پنل‌ها</a></div>`;
   const popular = db.all('SELECT * FROM plans WHERE active = 1 AND popular = 1 ORDER BY price');
-  const plans = planCards(popular.length ? popular : db.all('SELECT * FROM plans WHERE active = 1 ORDER BY price LIMIT 3'), me);
+  const plans = planCards(popular.length ? popular : db.all('SELECT * FROM plans WHERE active = 1 ORDER BY price LIMIT 3'));
   const cards = [
     ['⚡', 'سفارش آسان', 'پنل رو انتخاب کن و از ربات تلگرام بخر.'],
     ['🔐', 'حساب امن', 'رمز عبورت به‌شکل امن ذخیره میشه.'],
@@ -162,7 +157,7 @@ app.get('/', (req, res) => {
 });
 
 require('./routes/shop')(app);
-require('./routes/account')(app);
+require('./routes/telegram')(app);
 require('./routes/admin')(app);
 
 app.use((req, res) => page(req, res, 'پیدا نشد', '<h1 class="center">این صفحه پیدا نشد.</h1>', { code: 404 }));
@@ -171,6 +166,6 @@ app.use((err, req, res, next) => { console.error(err); res.status(500).send('خ�
 const port = process.env.PORT || 3000;
 app.listen(port, () => {
   console.log(`Running on port ${port}`);
-  // ربات در همین پروسه اجرا می‌شود تا به دیتابیس و موجودی سایت دسترسی مستقیم داشته باشد
+  // ربات در همین پروسه اجرا می‌شود تا به دیتابیس و موجودی دسترسی مستقیم داشته باشد
   require('./bot').start();
 });

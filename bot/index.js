@@ -1,8 +1,9 @@
-// ربات تلگرام: در همین پروسهٔ سایت اجرا می‌شود و از همان دیتابیس و منطق (lib/store) استفاده می‌کند.
+// ربات فروش نکس‌فیگ: کیف پول، واریز، خرید پنل، کانفیگ‌ها، ساخت حساب و ورود به سایت.
+// در همین پروسهٔ سایت اجرا می‌شود و از همان دیتابیس و lib/store استفاده می‌کند.
 const tg = require('../lib/telegram');
 const db = require('../lib/db');
 const store = require('../lib/store');
-const { SITE_NAME, SITE_URL } = require('../lib/views');
+const { SITE_NAME, SITE_URL, int, digits } = require('../lib/views');
 
 const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fa = (n) => Number(n || 0).toLocaleString('fa-IR');
@@ -10,9 +11,10 @@ const siteLine = () => (SITE_URL ? `آدرس سایت: ${SITE_URL}` : 'آدرس 
 
 const MENU = {
   keyboard: [
-    [{ text: '💰 کیف پول' }, { text: '🛒 خرید پنل' }],
-    [{ text: '📦 کانفیگ‌های من' }, { text: '🔑 ورود به سایت' }],
-    [{ text: '💬 پشتیبانی' }, { text: '🌐 آدرس سایت' }],
+    [{ text: '💰 کیف پول' }, { text: '💳 واریز' }],
+    [{ text: '🛒 خرید پنل' }, { text: '📦 کانفیگ‌های من' }],
+    [{ text: '🔑 ورود به سایت' }, { text: '💬 پشتیبانی' }],
+    [{ text: '🌐 آدرس سایت' }],
   ],
   resize_keyboard: true,
 };
@@ -21,14 +23,41 @@ const GUEST_MENU = {
   resize_keyboard: true,
 };
 const STATUS = { pending: '⏳ در انتظار', done: '✅ انجام شد', rejected: '❌ لغو/رد شده' };
+const MENU_TEXTS = new Set(['💰 کیف پول', '💳 واریز', '🛒 خرید پنل', '📦 کانفیگ‌های من', '🔑 ورود به سایت', '💬 پشتیبانی', '🌐 آدرس سایت', '📝 ساخت حساب']);
+
+// مرحلهٔ گفتگوی واریز برای هر چت: { step: 'amount' } یا { step: 'ref', amount }
+const awaiting = new Map();
 
 const linkedUser = (chatId) => db.get('SELECT * FROM users WHERE tg_id = ? AND blocked = 0', chatId);
-const NOT_LINKED = 'این قابلیت برای حساب‌های ساخته‌شده است. اول «📝 ساخت حساب» رو بزن.\nاگه حساب سایت داری، از صفحهٔ «کیف پول» سایت کد اتصال بگیر و اینجا بفرست:\n/start کد';
+const NOT_LINKED = 'این قابلیت برای حساب‌های ساخته‌شده است. اول «📝 ساخت حساب» رو بزن.\nاگه حساب سایت داری، از صفحهٔ پشتیبانی سایت کد اتصال بگیر و اینجا بفرست:\n/start کد';
 
 async function showWallet(chatId, user) {
   const fresh = db.get('SELECT balance FROM users WHERE id = ?', user.id);
-  const where = SITE_URL ? `برای واریز از سایت وارد صفحهٔ کیف پول شو: ${SITE_URL}/wallet` : 'برای واریز از سایت وارد صفحهٔ کیف پول شو.';
-  await tg.send(chatId, `💰 موجودی کیف پول: ${fa(fresh.balance)} تومان\n${where}`, { reply_markup: MENU });
+  await tg.send(chatId, `💰 موجودی کیف پول: ${fa(fresh.balance)} تومان\nبرای افزایش موجودی از «💳 واریز» استفاده کن.`, { reply_markup: MENU });
+}
+
+// شروع واریز: نمایش شماره کارت و گرفتن مبلغ
+async function startDeposit(chatId) {
+  awaiting.set(chatId, { step: 'amount' });
+  const card = db.setting('card_number');
+  const holder = db.setting('card_holder');
+  const where = card ? `به شماره کارت ${card}${holder ? ` به نام ${holder}` : ''} واریز کن.\n` : '';
+  await tg.send(chatId, `${where}مبلغ واریز رو به تومان بفرست (فقط عدد).\nبرای لغو: /cancel`, { reply_markup: MENU });
+}
+
+async function depositAmount(chatId, text) {
+  const amount = int(text);
+  if (!Number.isFinite(amount)) return tg.send(chatId, 'فقط عدد بفرست، مثلاً 500000. برای لغو: /cancel');
+  awaiting.set(chatId, { step: 'ref', amount });
+  await tg.send(chatId, 'شماره پیگیری یا توضیح واریز رو بفرست.\nاگه نداری «-» بفرست. برای لغو: /cancel');
+}
+
+async function depositRef(chatId, user, state, text) {
+  awaiting.delete(chatId);
+  const ref = text === '-' ? null : text.slice(0, 100);
+  const r = store.requestDeposit(user.id, state.amount, ref);
+  if (r.error) return tg.send(chatId, `⚠️ ${r.error}`, { reply_markup: MENU });
+  await tg.send(chatId, `✅ درخواست واریز #${r.id} ثبت شد.\nبعد از تأیید ادمین، مبلغ به کیف پولت اضافه میشه و خبرت می‌کنم.`, { reply_markup: MENU });
 }
 
 async function showPlans(chatId) {
@@ -51,12 +80,12 @@ async function showConfigs(chatId, user) {
   }
 }
 
-// ساخت حساب از ربات؛ کاربر بعدش با کد ورود وارد سایت می‌شود
+// ساخت حساب از ربات؛ ورود به سایت با کد ربات انجام میشه
 async function createAccount(chatId, from) {
   const r = store.createTelegramAccount(chatId, from?.username);
   if (r.error) return tg.send(chatId, `${r.error}\nنام کاربری: ${r.username || '—'}`, { reply_markup: MENU });
   await tg.send(chatId,
-    `✅ حسابت ساخته شد.\nنام کاربری: ${r.username}\n\nبرای ورود به سایت، از دکمهٔ «🔑 ورود به سایت» یک کد بگیر و در صفحهٔ «ورود با کد» سایت وارد کن.\n${siteLine()}`,
+    `✅ حسابت ساخته شد.\nنام کاربری: ${r.username}\n\nبرای ورود به سایت، از «🔑 ورود به سایت» کد بگیر.\n${siteLine()}`,
     { reply_markup: MENU });
 }
 
@@ -68,30 +97,48 @@ async function showLoginCode(chatId, user) {
     { parse_mode: 'HTML', reply_markup: MENU });
 }
 
-async function handleStart(chatId, payload, from) {
+async function handleStart(chatId, payload) {
+  awaiting.delete(chatId);
   if (payload) {
     const r = store.consumeLinkCode(payload, chatId);
     if (r.error) return tg.send(chatId, r.error, { reply_markup: linkedUser(chatId) ? MENU : GUEST_MENU });
-    return tg.send(chatId, `✅ حساب سایت وصل شد. به ${SITE_NAME} خوش اومدی.`, { reply_markup: MENU });
+    return tg.send(chatId, `✅ حساب سایت به ربات وصل شد. به ${SITE_NAME} خوش اومدی.`, { reply_markup: MENU });
   }
   const user = linkedUser(chatId);
   if (user) return tg.send(chatId, `سلام ${user.username} 👋\nاز منوی زیر استفاده کن.`, { reply_markup: MENU });
-  await tg.send(chatId, `سلام 👋 به ${SITE_NAME} خوش اومدی.\nبرای شروع «📝 ساخت حساب» رو بزن. حساب سایت هم از همین‌جا ساخته میشه.`, { reply_markup: GUEST_MENU });
+  await tg.send(chatId, `سلام 👋 به ${SITE_NAME} خوش اومدی.\nبرای شروع «📝 ساخت حساب» رو بزن.`, { reply_markup: GUEST_MENU });
 }
 
 async function onMessage(msg) {
   const chatId = msg.chat.id;
   const text = (msg.text || '').trim();
-  if (text.startsWith('/start')) return handleStart(chatId, text.split(/\s+/)[1], msg.from);
-  if (text === '🌐 آدرس سایت') return tg.send(chatId, siteLine(), { reply_markup: linkedUser(chatId) ? MENU : GUEST_MENU });
+  if (text.startsWith('/start')) return handleStart(chatId, text.split(/\s+/)[1]);
+  if (text === '/cancel') {
+    awaiting.delete(chatId);
+    return tg.send(chatId, 'لغو شد.', { reply_markup: linkedUser(chatId) ? MENU : GUEST_MENU });
+  }
+  if (text === '🌐 آدرس سایت') {
+    awaiting.delete(chatId);
+    return tg.send(chatId, siteLine(), { reply_markup: linkedUser(chatId) ? MENU : GUEST_MENU });
+  }
 
   const user = linkedUser(chatId);
+
+  // اگر وسط گفتگوی واریز هستیم و متن منو نیست، همان مرحله ادامه پیدا می‌کند
+  const state = awaiting.get(chatId);
+  if (state && user && !MENU_TEXTS.has(text)) {
+    if (state.step === 'amount') return depositAmount(chatId, digits(text));
+    if (state.step === 'ref') return depositRef(chatId, user, state, text);
+  }
+  if (state && MENU_TEXTS.has(text)) awaiting.delete(chatId);
+
   if (!user) {
     if (text === '📝 ساخت حساب') return createAccount(chatId, msg.from);
     return tg.send(chatId, NOT_LINKED, { reply_markup: GUEST_MENU });
   }
 
   if (text === '💰 کیف پول') return showWallet(chatId, user);
+  if (text === '💳 واریز') return startDeposit(chatId);
   if (text === '🛒 خرید پنل') return showPlans(chatId);
   if (text === '📦 کانفیگ‌های من') return showConfigs(chatId, user);
   if (text === '🔑 ورود به سایت') return showLoginCode(chatId, user);

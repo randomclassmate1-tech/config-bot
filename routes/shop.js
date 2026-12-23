@@ -2,6 +2,13 @@
 const db = require('../lib/db');
 const { banner, esc, text, icon, botLink, page, back } = require('../lib/views');
 
+// کاربر واردشده که تلگرامش وصل نیست، کد اتصال می‌گیرد و در ربات می‌فرستد
+const telegramBlock = (user) => {
+  if (!user) return '';
+  if (db.get('SELECT tg_id FROM users WHERE id = ?', user.id)?.tg_id) return '<p class="box center">حسابت به تلگرام وصله ✅</p>';
+  return `<form class="box stack narrow center" method="post" action="/telegram-link"><p>برای خرید و دریافت کانفیگ، حسابت رو به ربات وصل کن.</p><button class="btn ghost">گرفتن کد اتصال</button></form>`;
+};
+
 const user = (req, res, next) => (res.locals.user ? next() : back(req, res, '/login', 'اول وارد حساب کاربریت شو.'));
 // کارت‌های صفحهٔ پشتیبانی؛ هر کدام فقط وقتی آیدی‌اش ثبت شده باشد نمایش داده می‌شود
 const contact = (key, title, ic, button, main = false) => {
@@ -21,7 +28,7 @@ const contacts = () => {
 
 module.exports = (app) => {
   // خرید و سرویس‌ها به ربات منتقل شده؛ آدرس‌های قدیمی هدایت می‌شوند
-  app.get(['/panel', '/orders', '/support/:id'], (req, res) => res.redirect('/support'));
+  app.get(['/panel', '/orders', '/wallet', '/support/:id'], (req, res) => res.redirect('/support'));
   app.get('/buy/:id', (req, res) => res.redirect('/plans'));
 
   app.get('/reseller', (req, res) => {
@@ -31,7 +38,7 @@ module.exports = (app) => {
   });
 
   app.get('/support', (req, res) => page(req, res, 'پشتیبانی', `<div class="support">${banner('chat', 'پشتیبانی', 'برای ارتباط با ما توی تلگرام پیام بده')}
-    ${contacts() || '<p class="box center">آیدی‌های تلگرام به‌زودی اضافه میشن.</p>'}</div>`));
+    ${telegramBlock(res.locals.user)}${contacts() || '<p class="box center">آیدی‌های تلگرام به‌زودی اضافه میشن.</p>'}</div>`));
 
   app.get('/guide', (req, res) => {
     const guides = [
