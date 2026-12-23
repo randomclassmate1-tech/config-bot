@@ -5,6 +5,7 @@ const { rateLimit } = require('express-rate-limit');
 const crypto = require('crypto');
 const path = require('path');
 const db = require('./lib/db');
+const store = require('./lib/store');
 const { SITE_NAME, esc, money, page, text, icon, banner, botLink } = require('./lib/views');
 
 const PROD = Boolean(process.env.RAILWAY_ENVIRONMENT || process.env.NODE_ENV === 'production');
@@ -43,7 +44,8 @@ function authForm(req, res, type, error = '', username = '', code = 200) {
   <label>رمز عبور<span class="pass"><input type="password" name="password" dir="ltr" required ${reg ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"'}><button type="button" class="eye">نمایش</button></span></label>
   ${reg ? '<div class="meter" aria-hidden="true"><i></i></div>' : ''}
   <button class="btn">${title}</button>
-  <p>${reg ? 'حساب داری؟ <a href="/login">ورود</a>' : 'حساب نداری؟ <a href="/register">ثبت‌نام</a>'}</p>
+  <p>${reg ? 'حساب داری؟ <a href="/login">ورود</a>' : 'حساب نداری؟ <a href="/register">ثبت‌نام</a> · <a href="/login/code">ورود با کد ربات</a>'}</p>
+  ${botLink(db.setting('shop_bot')) ? `<p class="hint">یا <a href="${botLink(db.setting('shop_bot'))}" rel="noopener noreferrer">حساب رو توی ربات بساز</a>.</p>` : ''}
   </div>
 </form>`, { auth: true, code });
 }
@@ -91,6 +93,27 @@ app.post('/login', limit(), async (req, res) => {
 
 app.post('/logout', (req, res) => { req.session = null; res.redirect('/'); });
 
+// ورود بدون رمز: کاربر کد یک‌بارمصرفی را از ربات می‌گیرد
+const codeForm = (req, res, error = '', username = '', code = 200) => page(req, res, 'ورود با کد ربات', `<form class="card" method="post" action="/login/code">
+  <div class="side">
+  <h1>ورود با کد ربات</h1>
+  ${error ? `<p class="error">${esc(error)}</p>` : ''}
+  <p class="hint">توی ربات «🔑 ورود به سایت» رو بزن تا نام کاربری و کد بگیری.</p>
+  <label>نام کاربری<input name="username" value="${esc(username)}" dir="ltr" required autocomplete="username"></label>
+  <label>کد ربات<input name="code" dir="ltr" maxlength="20" required autocomplete="one-time-code"></label>
+  <button class="btn">ورود</button>
+  <p>حساب نداری؟ ${botLink(db.setting('shop_bot')) ? `<a href="${botLink(db.setting('shop_bot'))}" rel="noopener noreferrer">از ربات بساز</a>` : '<a href="/register">ثبت‌نام</a>'}</p>
+  </div>
+</form>`, { auth: true, code });
+app.get('/login/code', (req, res) => codeForm(req, res));
+app.post('/login/code', limit(), (req, res) => {
+  const username = text(req.body.username, 40);
+  const r = store.consumeLoginCode(username, text(req.body.code, 20));
+  if (r.error) return codeForm(req, res, r.error, username, 401);
+  signIn(req, { uid: r.user_id });
+  res.redirect('/wallet');
+});
+
 const shopBot = () => botLink(db.setting('shop_bot'));
 // کاربر واردشده: خرید مستقیم با کیف پول سایت. بازدیدکننده: ورود، یا لینک ربات.
 const buyButton = (p, me) => {
@@ -111,7 +134,7 @@ app.get('/', (req, res) => {
   const me = res.locals.user;
   const cta = me || req.session.admin
     ? `<div class="actions"><a class="btn magnet" href="${me ? '/configs' : '/admin'}">${me ? 'کانفیگ‌های من' : 'پنل مدیریت'}</a><a class="btn ghost magnet" href="#plans">پنل‌ها</a></div>`
-    : '<div class="actions"><a class="btn magnet" href="/register">شروع کن ←</a><a class="btn ghost magnet" href="#plans">دیدن پنل‌ها</a></div>';
+    : `<div class="actions"><a class="btn magnet" href="/register">شروع کن ←</a>${shopBot() ? `<a class="btn ghost magnet" href="${shopBot()}" rel="noopener noreferrer">ساخت حساب در ربات</a>` : ''}<a class="btn ghost magnet" href="#plans">دیدن پنل‌ها</a></div>`;
   const popular = db.all('SELECT * FROM plans WHERE active = 1 AND popular = 1 ORDER BY price');
   const plans = planCards(popular.length ? popular : db.all('SELECT * FROM plans WHERE active = 1 ORDER BY price LIMIT 3'), me);
   const cards = [

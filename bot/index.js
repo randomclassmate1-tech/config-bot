@@ -2,27 +2,33 @@
 const tg = require('../lib/telegram');
 const db = require('../lib/db');
 const store = require('../lib/store');
-const { SITE_NAME } = require('../lib/views');
+const { SITE_NAME, SITE_URL } = require('../lib/views');
 
-const SITE_URL = process.env.SITE_URL || '';
 const esc = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fa = (n) => Number(n || 0).toLocaleString('fa-IR');
+const siteLine = () => (SITE_URL ? `آدرس سایت: ${SITE_URL}` : 'آدرس سایت هنوز تنظیم نشده.');
+
 const MENU = {
   keyboard: [
     [{ text: '💰 کیف پول' }, { text: '🛒 خرید پنل' }],
-    [{ text: '📦 کانفیگ‌های من' }, { text: '💬 پشتیبانی' }],
+    [{ text: '📦 کانفیگ‌های من' }, { text: '🔑 ورود به سایت' }],
+    [{ text: '💬 پشتیبانی' }, { text: '🌐 آدرس سایت' }],
   ],
+  resize_keyboard: true,
+};
+const GUEST_MENU = {
+  keyboard: [[{ text: '📝 ساخت حساب' }], [{ text: '🌐 آدرس سایت' }]],
   resize_keyboard: true,
 };
 const STATUS = { pending: '⏳ در انتظار', done: '✅ انجام شد', rejected: '❌ لغو/رد شده' };
 
 const linkedUser = (chatId) => db.get('SELECT * FROM users WHERE tg_id = ? AND blocked = 0', chatId);
-const NOT_LINKED = 'حساب تلگرامت هنوز به سایت وصل نیست.\nوارد سایت شو، از صفحهٔ «کیف پول» کد اتصال بگیر و اینجا بفرست:\n/start کد';
+const NOT_LINKED = 'این قابلیت برای حساب‌های ساخته‌شده است. اول «📝 ساخت حساب» رو بزن.\nاگه حساب سایت داری، از صفحهٔ «کیف پول» سایت کد اتصال بگیر و اینجا بفرست:\n/start کد';
 
 async function showWallet(chatId, user) {
   const fresh = db.get('SELECT balance FROM users WHERE id = ?', user.id);
-  const siteLine = SITE_URL ? `\nبرای واریز، از سایت وارد صفحهٔ کیف پول شو: ${SITE_URL}/wallet` : '';
-  await tg.send(chatId, `💰 موجودی کیف پول: ${fa(fresh.balance)} تومان${siteLine}`, { reply_markup: MENU });
+  const where = SITE_URL ? `برای واریز از سایت وارد صفحهٔ کیف پول شو: ${SITE_URL}/wallet` : 'برای واریز از سایت وارد صفحهٔ کیف پول شو.';
+  await tg.send(chatId, `💰 موجودی کیف پول: ${fa(fresh.balance)} تومان\n${where}`, { reply_markup: MENU });
 }
 
 async function showPlans(chatId) {
@@ -45,29 +51,50 @@ async function showConfigs(chatId, user) {
   }
 }
 
-async function handleStart(chatId, payload) {
+// ساخت حساب از ربات؛ کاربر بعدش با کد ورود وارد سایت می‌شود
+async function createAccount(chatId, from) {
+  const r = store.createTelegramAccount(chatId, from?.username);
+  if (r.error) return tg.send(chatId, `${r.error}\nنام کاربری: ${r.username || '—'}`, { reply_markup: MENU });
+  await tg.send(chatId,
+    `✅ حسابت ساخته شد.\nنام کاربری: ${r.username}\n\nبرای ورود به سایت، از دکمهٔ «🔑 ورود به سایت» یک کد بگیر و در صفحهٔ «ورود با کد» سایت وارد کن.\n${siteLine()}`,
+    { reply_markup: MENU });
+}
+
+async function showLoginCode(chatId, user) {
+  const code = store.createLoginCode(user.id);
+  const link = SITE_URL ? `\nصفحهٔ ورود: ${SITE_URL}/login/code` : '';
+  await tg.send(chatId,
+    `🔑 کد ورود (۱۵ دقیقه معتبره، یک‌بار مصرف):\nنام کاربری: <code>${esc(user.username)}</code>\nکد: <code>${code}</code>${link}`,
+    { parse_mode: 'HTML', reply_markup: MENU });
+}
+
+async function handleStart(chatId, payload, from) {
   if (payload) {
     const r = store.consumeLinkCode(payload, chatId);
-    if (r.error) return tg.send(chatId, r.error, { reply_markup: MENU });
+    if (r.error) return tg.send(chatId, r.error, { reply_markup: linkedUser(chatId) ? MENU : GUEST_MENU });
     return tg.send(chatId, `✅ حساب سایت وصل شد. به ${SITE_NAME} خوش اومدی.`, { reply_markup: MENU });
   }
   const user = linkedUser(chatId);
-  await tg.send(chatId, user
-    ? `سلام ${user.username} 👋\nاز منوی زیر استفاده کن.`
-    : `سلام 👋 به ${SITE_NAME} خوش اومدی.\n${NOT_LINKED}`, { reply_markup: MENU });
+  if (user) return tg.send(chatId, `سلام ${user.username} 👋\nاز منوی زیر استفاده کن.`, { reply_markup: MENU });
+  await tg.send(chatId, `سلام 👋 به ${SITE_NAME} خوش اومدی.\nبرای شروع «📝 ساخت حساب» رو بزن. حساب سایت هم از همین‌جا ساخته میشه.`, { reply_markup: GUEST_MENU });
 }
 
 async function onMessage(msg) {
   const chatId = msg.chat.id;
   const text = (msg.text || '').trim();
-  if (text.startsWith('/start')) return handleStart(chatId, text.split(/\s+/)[1]);
+  if (text.startsWith('/start')) return handleStart(chatId, text.split(/\s+/)[1], msg.from);
+  if (text === '🌐 آدرس سایت') return tg.send(chatId, siteLine(), { reply_markup: linkedUser(chatId) ? MENU : GUEST_MENU });
 
   const user = linkedUser(chatId);
-  if (!user) return tg.send(chatId, NOT_LINKED);
+  if (!user) {
+    if (text === '📝 ساخت حساب') return createAccount(chatId, msg.from);
+    return tg.send(chatId, NOT_LINKED, { reply_markup: GUEST_MENU });
+  }
 
   if (text === '💰 کیف پول') return showWallet(chatId, user);
   if (text === '🛒 خرید پنل') return showPlans(chatId);
   if (text === '📦 کانفیگ‌های من') return showConfigs(chatId, user);
+  if (text === '🔑 ورود به سایت') return showLoginCode(chatId, user);
   if (text === '💬 پشتیبانی') {
     const id = db.setting('support_telegram').replace(/^@/, '');
     return tg.send(chatId, id ? `برای پشتیبانی پیام بده: @${id}` : 'آیدی پشتیبانی هنوز ثبت نشده.', { reply_markup: MENU });
@@ -81,7 +108,7 @@ async function onCallback(cb) {
   const [action, id] = String(cb.data || '').split(':');
   await tg.call('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
   if (!chatId) return;
-  if (!user) return tg.send(chatId, NOT_LINKED);
+  if (!user) return tg.send(chatId, NOT_LINKED, { reply_markup: GUEST_MENU });
   if (action === 'buy') {
     const r = store.buyPlan(user.id, Number(id) || 0);
     if (r.error) return tg.send(chatId, `⚠️ ${r.error}`, { reply_markup: MENU });
@@ -122,7 +149,7 @@ function start() {
     return;
   }
   running = true;
-  tg.call('setMyCommands', { commands: [{ command: 'start', description: 'شروع / اتصال حساب' }] }).catch(() => {});
+  tg.call('setMyCommands', { commands: [{ command: 'start', description: 'شروع' }] }).catch(() => {});
   poll();
   console.log('Telegram bot started');
 }
