@@ -25,7 +25,9 @@ const GUEST_MENU = {
 const STATUS = { pending: '⏳ در انتظار', done: '✅ انجام شد', rejected: '❌ لغو/رد شده' };
 const MENU_TEXTS = new Set(['💰 کیف پول', '💳 واریز', '🛒 خرید پنل', '📦 کانفیگ‌های من', '🔑 ورود به سایت', '💬 پشتیبانی', '🌐 آدرس سایت', '📝 ساخت حساب']);
 
-// مرحلهٔ گفتگوی واریز برای هر چت: { step: 'amount' } یا { step: 'ref', amount }
+// مرحلهٔ گفتگو برای هر چت:
+//   واریز:   { kind: 'dep', step: 'amount' } یا { kind: 'dep', step: 'ref', amount }
+//   ثبت‌نام: { kind: 'reg', step: 'user' } یا { kind: 'reg', step: 'pass', username }
 const awaiting = new Map();
 
 const linkedUser = (chatId) => db.get('SELECT * FROM users WHERE tg_id = ? AND blocked = 0', chatId);
@@ -38,7 +40,7 @@ async function showWallet(chatId, user) {
 
 // شروع واریز: نمایش شماره کارت و گرفتن مبلغ
 async function startDeposit(chatId) {
-  awaiting.set(chatId, { step: 'amount' });
+  awaiting.set(chatId, { kind: 'dep', step: 'amount' });
   const card = db.setting('card_number');
   const holder = db.setting('card_holder');
   const where = card ? `به شماره کارت ${card}${holder ? ` به نام ${holder}` : ''} واریز کن.\n` : '';
@@ -48,7 +50,7 @@ async function startDeposit(chatId) {
 async function depositAmount(chatId, text) {
   const amount = int(text);
   if (!Number.isFinite(amount)) return tg.send(chatId, 'فقط عدد بفرست، مثلاً 500000. برای لغو: /cancel');
-  awaiting.set(chatId, { step: 'ref', amount });
+  awaiting.set(chatId, { kind: 'dep', step: 'ref', amount });
   await tg.send(chatId, 'شماره پیگیری یا توضیح واریز رو بفرست.\nاگه نداری «-» بفرست. برای لغو: /cancel');
 }
 
@@ -80,12 +82,29 @@ async function showConfigs(chatId, user) {
   }
 }
 
-// ساخت حساب از ربات؛ ورود به سایت با کد ربات انجام میشه
-async function createAccount(chatId, from) {
-  const r = store.createTelegramAccount(chatId, from?.username);
-  if (r.error) return tg.send(chatId, `${r.error}\nنام کاربری: ${r.username || '—'}`, { reply_markup: MENU });
+// ثبت‌نام در ربات: اول نام کاربری، بعد رمز، و بعد ساخت حساب
+async function startRegister(chatId) {
+  awaiting.set(chatId, { kind: 'reg', step: 'user' });
+  await tg.send(chatId, 'نام کاربری‌ای که می‌خوای رو بنویس.\n(۳ تا ۳۰ حرف انگلیسی، عدد یا _)\nبرای لغو: /cancel', { reply_markup: GUEST_MENU });
+}
+
+async function registerStep(chatId, msg, state, text) {
+  if (state.step === 'user') {
+    const name = text.toLowerCase();
+    const err = store.checkUsername(name);
+    if (err) return tg.send(chatId, `⚠️ ${err}\nدوباره بنویس یا /cancel`, { reply_markup: GUEST_MENU });
+    awaiting.set(chatId, { kind: 'reg', step: 'pass', username: name });
+    return tg.send(chatId, `نام کاربری «${name}» آزاده ✅\nحالا رمز عبورت رو بنویس (حداقل ۸ کاراکتر).\nپیام رمز بعد از خوندن پاک میشه.`, { reply_markup: GUEST_MENU });
+  }
+  // مرحلهٔ رمز: پیام کاربر را بلافاصله پاک می‌کنیم تا رمز در چت نماند
+  tg.call('deleteMessage', { chat_id: chatId, message_id: msg.message_id }).catch(() => {});
+  const err = store.checkPassword(text);
+  if (err) return tg.send(chatId, `⚠️ ${err}\nدوباره رمز بنویس یا /cancel`, { reply_markup: GUEST_MENU });
+  const r = store.createTelegramAccount(chatId, msg.from?.username, state.username, text);
+  awaiting.delete(chatId);
+  if (r.error) return tg.send(chatId, `⚠️ ${r.error}\nدوباره از «📝 ساخت حساب» شروع کن.`, { reply_markup: GUEST_MENU });
   await tg.send(chatId,
-    `✅ حسابت ساخته شد.\nنام کاربری: ${r.username}\n\nبرای ورود به سایت، از «🔑 ورود به سایت» کد بگیر.\n${siteLine()}`,
+    `✅ حسابت ساخته شد.\nنام کاربری: ${r.username}\n\nبا همین نام کاربری و رمزی که نوشتی، وارد سایت شو.\n${siteLine()}`,
     { reply_markup: MENU });
 }
 
@@ -124,16 +143,19 @@ async function onMessage(msg) {
 
   const user = linkedUser(chatId);
 
-  // اگر وسط گفتگوی واریز هستیم و متن منو نیست، همان مرحله ادامه پیدا می‌کند
+  // اگر وسط یک گفتگو هستیم و متن منو نیست، همان مرحله ادامه پیدا می‌کند
   const state = awaiting.get(chatId);
-  if (state && user && !MENU_TEXTS.has(text)) {
-    if (state.step === 'amount') return depositAmount(chatId, digits(text));
-    if (state.step === 'ref') return depositRef(chatId, user, state, text);
+  if (state && !MENU_TEXTS.has(text)) {
+    if (state.kind === 'reg') return registerStep(chatId, msg, state, text);
+    if (state.kind === 'dep' && user) {
+      if (state.step === 'amount') return depositAmount(chatId, digits(text));
+      if (state.step === 'ref') return depositRef(chatId, user, state, text);
+    }
   }
   if (state && MENU_TEXTS.has(text)) awaiting.delete(chatId);
 
   if (!user) {
-    if (text === '📝 ساخت حساب') return createAccount(chatId, msg.from);
+    if (text === '📝 ساخت حساب') return startRegister(chatId);
     return tg.send(chatId, NOT_LINKED, { reply_markup: GUEST_MENU });
   }
 
